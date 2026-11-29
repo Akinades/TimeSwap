@@ -6,6 +6,7 @@ import {
   publicUser,
   verifyPassword,
 } from './auth.js'
+import { MIN_PASSWORD_LENGTH } from './security.js'
 
 export async function ensureAdminUser(db) {
   const users = db.collection('users')
@@ -52,8 +53,8 @@ export async function createUser(db, { username, password, role = 'user' }) {
   const name = String(username || '').trim()
   if (!name) throw new Error('กรุณากรอกชื่อผู้ใช้')
   if (name.length < 2) throw new Error('ชื่อผู้ใช้สั้นเกินไป')
-  if (!password || String(password).length < 6) {
-    throw new Error('รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร')
+  if (!password || String(password).length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`รหัสผ่านต้องมีอย่างน้อย ${MIN_PASSWORD_LENGTH} ตัวอักษร`)
   }
   const nextRole = role === 'admin' ? 'admin' : 'user'
   const existing = await findUserByUsername(db, name)
@@ -72,8 +73,8 @@ export async function createUser(db, { username, password, role = 'user' }) {
 }
 
 export async function updateUserPassword(db, id, password) {
-  if (!password || String(password).length < 6) {
-    throw new Error('รหัสผ่านต้องมีอย่างน้อย 6 ตัวอักษร')
+  if (!password || String(password).length < MIN_PASSWORD_LENGTH) {
+    throw new Error(`รหัสผ่านต้องมีอย่างน้อย ${MIN_PASSWORD_LENGTH} ตัวอักษร`)
   }
   const user = await findUserById(db, id)
   if (!user) throw new Error('ไม่พบผู้ใช้')

@@ -17,7 +17,7 @@ import {
   syncAttendanceRemark,
   todayISO,
 } from '../lib/attendance'
-import { fetchWorkspace, saveWorkspace } from '../lib/api'
+import { ApiError, fetchWorkspace, saveWorkspace } from '../lib/api'
 import { parseHiptimeFile } from '../lib/parseHiptime'
 import {
   applyRoutineToRecords,
@@ -96,6 +96,8 @@ export function AppProvider({ children }) {
   const [importPreview, setImportPreview] = useState(null)
   const skipNextSave = useRef(true)
   const saveTimer = useRef(null)
+  const workspaceUpdatedAt = useRef(null)
+  const savingLock = useRef(false)
 
   const activeCompany = useMemo(
     () => companies.find((c) => c.id === activeCompanyId) || null,
@@ -122,6 +124,7 @@ export function AppProvider({ children }) {
         const companiesRemote = Array.isArray(remote?.companies)
           ? remote.companies
           : []
+        workspaceUpdatedAt.current = remote?.updatedAt ?? null
         setCompanies(companiesRemote)
         setActiveCompanyId(
           remote?.activeCompanyId ?? companiesRemote[0]?.id ?? null,
@@ -131,6 +134,7 @@ export function AppProvider({ children }) {
       } catch (err) {
         if (cancelled) return
         skipNextSave.current = true
+        workspaceUpdatedAt.current = null
         setCompanies([])
         setActiveCompanyId(null)
         setLoadError(err.message || 'โหลดข้อมูลไม่สำเร็จ')
@@ -154,13 +158,40 @@ export function AppProvider({ children }) {
 
     clearTimeout(saveTimer.current)
     saveTimer.current = setTimeout(async () => {
+      if (savingLock.current) return
+      savingLock.current = true
       setSaving(true)
       try {
-        await saveWorkspace({ companies, activeCompanyId })
+        const saved = await saveWorkspace({
+          companies,
+          activeCompanyId,
+          expectedUpdatedAt: workspaceUpdatedAt.current,
+        })
+        workspaceUpdatedAt.current = saved?.updatedAt ?? workspaceUpdatedAt.current
         setLoadError(null)
       } catch (err) {
-        setLoadError(`บันทึก MongoDB ไม่สำเร็จ: ${err.message}`)
+        if (err instanceof ApiError && err.status === 409) {
+          try {
+            const remote = await fetchWorkspace()
+            skipNextSave.current = true
+            workspaceUpdatedAt.current = remote?.updatedAt ?? null
+            setCompanies(Array.isArray(remote?.companies) ? remote.companies : [])
+            setActiveCompanyId(
+              remote?.activeCompanyId ?? remote?.companies?.[0]?.id ?? null,
+            )
+            setLoadError(
+              'ข้อมูลถูกแก้จากที่อื่น — โหลดเวอร์ชันล่าสุดแล้ว กรุณาทำรายการซ้ำถ้าจำเป็น',
+            )
+          } catch (reloadErr) {
+            setLoadError(
+              `บันทึกชนกับเวอร์ชันอื่น และรีโหลดไม่สำเร็จ: ${reloadErr.message}`,
+            )
+          }
+        } else {
+          setLoadError(`บันทึก MongoDB ไม่สำเร็จ: ${err.message}`)
+        }
       } finally {
+        savingLock.current = false
         setSaving(false)
       }
     }, 400)

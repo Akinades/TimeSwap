@@ -6,7 +6,7 @@ export function workspaceIdForUser(userId) {
 }
 
 export function emptyWorkspace() {
-  return { companies: [], activeCompanyId: null }
+  return { companies: [], activeCompanyId: null, updatedAt: null }
 }
 
 /**
@@ -50,23 +50,55 @@ export async function getWorkspaceForUser(db, userId) {
   return {
     companies: Array.isArray(doc.companies) ? doc.companies : [],
     activeCompanyId: doc.activeCompanyId ?? null,
+    updatedAt: doc.updatedAt ?? null,
   }
 }
 
-export async function saveWorkspaceForUser(db, userId, workspace) {
+/**
+ * Save workspace with optimistic concurrency.
+ * @param {string|null|undefined} expectedUpdatedAt — client’s last known updatedAt
+ * @throws {{ status: 409 }} when another save won the race
+ */
+export async function saveWorkspaceForUser(
+  db,
+  userId,
+  workspace,
+  expectedUpdatedAt,
+) {
+  const id = workspaceIdForUser(userId)
+  const existing = await db.collection('workspaces').findOne({ _id: id })
+  const currentUpdatedAt = existing?.updatedAt ?? null
+
+  if (
+    existing &&
+    expectedUpdatedAt !== undefined &&
+    expectedUpdatedAt !== null &&
+    currentUpdatedAt &&
+    String(expectedUpdatedAt) !== String(currentUpdatedAt)
+  ) {
+    const err = new Error(
+      'ข้อมูลถูกแก้จากที่อื่นแล้ว — รีเฟรชแล้วลองใหม่',
+    )
+    err.status = 409
+    err.updatedAt = currentUpdatedAt
+    throw err
+  }
+
+  const updatedAt = new Date().toISOString()
   const payload = {
     companies: workspace.companies ?? [],
     activeCompanyId: workspace.activeCompanyId ?? null,
     userId: String(userId),
-    updatedAt: new Date().toISOString(),
+    updatedAt,
   }
   await db.collection('workspaces').updateOne(
-    { _id: workspaceIdForUser(userId) },
+    { _id: id },
     { $set: payload },
     { upsert: true },
   )
   return {
     companies: payload.companies,
     activeCompanyId: payload.activeCompanyId,
+    updatedAt,
   }
 }

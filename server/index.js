@@ -3,19 +3,25 @@ import path from 'path'
 import { fileURLToPath } from 'url'
 import cors from 'cors'
 import express from 'express'
+import helmet from 'helmet'
 import { MongoClient } from 'mongodb'
 import {
   authMiddleware,
   publicUser,
-  requireAdmin,
+  requireFreshAdmin,
   signToken,
-  verifyToken,
 } from './auth.js'
+import {
+  assertWorkspacePayload,
+  corsOptionsFromEnv,
+  createRateLimiter,
+} from './security.js'
 import {
   authenticateUser,
   createUser,
   deleteUser,
   ensureAdminUser,
+  findUserById,
   findUserByUsername,
   listUsers,
   updateUserPassword,
@@ -34,6 +40,7 @@ const DIST = path.join(ROOT, 'dist')
 const PORT = Number(process.env.PORT) || 3001
 const MONGODB_URI = process.env.MONGODB_URI
 const DB_NAME = process.env.MONGODB_DB || 'timeswap'
+const IS_PROD = process.env.NODE_ENV === 'production'
 
 if (!MONGODB_URI) {
   console.error('Missing MONGODB_URI in .env')
@@ -41,8 +48,30 @@ if (!MONGODB_URI) {
 }
 
 const app = express()
-app.use(cors())
-app.use(express.json({ limit: '25mb' }))
+app.set('trust proxy', 1)
+
+app.use(
+  helmet({
+    // SPA served from same origin; allow inline for Vite-built assets defaults
+    contentSecurityPolicy: false,
+    crossOriginEmbedderPolicy: false,
+  }),
+)
+app.use(cors(corsOptionsFromEnv()))
+app.use(express.json({ limit: '5mb' }))
+
+const loginRateLimit = createRateLimiter({
+  windowMs: 15 * 60 * 1000,
+  max: 20,
+  keyFn: (req) => {
+    const ip = req.ip || req.socket?.remoteAddress || 'unknown'
+    const user = String(req.body?.username || '')
+      .trim()
+      .toLowerCase()
+    return `${ip}:${user}`
+  },
+  message: 'พยายามเข้าสู่ระบบบ่อยเกินไป กรุณารอสักครู่',
+})
 
 let client
 let db
@@ -61,6 +90,8 @@ async function getDb() {
   return db
 }
 
+const adminGuard = [authMiddleware, requireFreshAdmin(getDb, findUserById)]
+
 function issueAuthResponse(user) {
   const pub = publicUser(user)
   const token = signToken({
@@ -76,12 +107,15 @@ app.get('/api/health', async (_req, res) => {
     const database = await getDb()
     await database.command({ ping: 1 })
     res.json({ ok: true })
-  } catch (err) {
-    res.status(500).json({ ok: false, error: err.message })
+  } catch {
+    res.status(500).json({
+      ok: false,
+      error: IS_PROD ? 'Service unavailable' : 'Database unreachable',
+    })
   }
 })
 
-app.post('/api/auth/login', async (req, res) => {
+app.post('/api/auth/login', loginRateLimit, async (req, res) => {
   try {
     const username = String(req.body?.username || '').trim()
     const password = String(req.body?.password || '')
@@ -96,40 +130,35 @@ app.post('/api/auth/login', async (req, res) => {
     res.json(issueAuthResponse(user))
   } catch (err) {
     console.error('POST /api/auth/login', err)
-    res.status(500).json({ error: err.message || 'Login failed' })
+    res.status(500).json({ error: 'Login failed' })
   }
 })
 
-app.get('/api/auth/me', async (req, res) => {
+app.get('/api/auth/me', authMiddleware, async (req, res) => {
   try {
-    const header = req.headers.authorization || ''
-    const token = header.startsWith('Bearer ') ? header.slice(7) : ''
-    const payload = verifyToken(token)
-    if (!payload?.sub) {
-      return res.status(401).json({ error: 'Unauthorized' })
-    }
     const database = await getDb()
-    const user = await findUserByUsername(database, payload.sub)
+    const user = await findUserById(database, req.user.id)
     if (!user) {
       return res.status(401).json({ error: 'Unauthorized' })
     }
-    const pub = publicUser(user)
-    res.json(pub)
+    res.json(publicUser(user))
   } catch (err) {
-    res.status(500).json({ error: err.message || 'Failed' })
+    console.error('GET /api/auth/me', err)
+    res.status(500).json({ error: 'Failed' })
   }
 })
 
-app.get('/api/admin/users', authMiddleware, requireAdmin, async (_req, res) => {
+app.get('/api/admin/users', ...adminGuard, async (_req, res) => {
   try {
     const database = await getDb()
     res.json({ users: await listUsers(database) })
   } catch (err) {
-    res.status(500).json({ error: err.message || 'Failed to list users' })
+    console.error('GET /api/admin/users', err)
+    res.status(500).json({ error: 'Failed to list users' })
   }
 })
 
-app.post('/api/admin/users', authMiddleware, requireAdmin, async (req, res) => {
+app.post('/api/admin/users', ...adminGuard, async (req, res) => {
   try {
     const database = await getDb()
     const user = await createUser(database, {
@@ -145,8 +174,7 @@ app.post('/api/admin/users', authMiddleware, requireAdmin, async (req, res) => {
 
 app.patch(
   '/api/admin/users/:id/password',
-  authMiddleware,
-  requireAdmin,
+  ...adminGuard,
   async (req, res) => {
     try {
       const database = await getDb()
@@ -162,35 +190,25 @@ app.patch(
   },
 )
 
-app.patch(
-  '/api/admin/users/:id/role',
-  authMiddleware,
-  requireAdmin,
-  async (req, res) => {
-    try {
-      const database = await getDb()
-      const user = await updateUserRole(database, req.params.id, req.body?.role)
-      res.json({ user })
-    } catch (err) {
-      res.status(400).json({ error: err.message || 'Failed to update role' })
-    }
-  },
-)
+app.patch('/api/admin/users/:id/role', ...adminGuard, async (req, res) => {
+  try {
+    const database = await getDb()
+    const user = await updateUserRole(database, req.params.id, req.body?.role)
+    res.json({ user })
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Failed to update role' })
+  }
+})
 
-app.delete(
-  '/api/admin/users/:id',
-  authMiddleware,
-  requireAdmin,
-  async (req, res) => {
-    try {
-      const database = await getDb()
-      await deleteUser(database, req.params.id, req.user.id)
-      res.json({ ok: true })
-    } catch (err) {
-      res.status(400).json({ error: err.message || 'Failed to delete user' })
-    }
-  },
-)
+app.delete('/api/admin/users/:id', ...adminGuard, async (req, res) => {
+  try {
+    const database = await getDb()
+    await deleteUser(database, req.params.id, req.user.id)
+    res.json({ ok: true })
+  } catch (err) {
+    res.status(400).json({ error: err.message || 'Failed to delete user' })
+  }
+})
 
 app.get('/api/workspace', authMiddleware, async (req, res) => {
   try {
@@ -201,7 +219,7 @@ app.get('/api/workspace', authMiddleware, async (req, res) => {
     res.json(await getWorkspaceForUser(database, req.user.id))
   } catch (err) {
     console.error('GET /api/workspace', err)
-    res.status(500).json({ error: err.message || 'Failed to load workspace' })
+    res.status(500).json({ error: 'Failed to load workspace' })
   }
 })
 
@@ -210,20 +228,32 @@ app.put('/api/workspace', authMiddleware, async (req, res) => {
     if (!req.user?.id) {
       return res.status(401).json({ error: 'Unauthorized' })
     }
-    const { companies, activeCompanyId } = req.body || {}
-    if (!Array.isArray(companies)) {
-      return res.status(400).json({ error: 'companies must be an array' })
+    const { companies, activeCompanyId, expectedUpdatedAt } = req.body || {}
+    try {
+      assertWorkspacePayload(companies)
+    } catch (err) {
+      return res
+        .status(err.status || 400)
+        .json({ error: err.message || 'Invalid workspace' })
     }
 
     const database = await getDb()
-    const saved = await saveWorkspaceForUser(database, req.user.id, {
-      companies,
-      activeCompanyId,
-    })
+    const saved = await saveWorkspaceForUser(
+      database,
+      req.user.id,
+      { companies, activeCompanyId },
+      expectedUpdatedAt,
+    )
     res.json(saved)
   } catch (err) {
+    if (err.status === 409) {
+      return res.status(409).json({
+        error: err.message,
+        updatedAt: err.updatedAt ?? null,
+      })
+    }
     console.error('PUT /api/workspace', err)
-    res.status(500).json({ error: err.message || 'Failed to save workspace' })
+    res.status(500).json({ error: 'Failed to save workspace' })
   }
 })
 

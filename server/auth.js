@@ -106,9 +106,36 @@ export function authMiddleware(req, res, next) {
   next()
 }
 
+/** Fast JWT role check only — prefer requireFreshAdmin for mutating admin APIs. */
 export function requireAdmin(req, res, next) {
   if (req.user?.role !== 'admin') {
     return res.status(403).json({ error: 'ต้องเป็นแอดมินเท่านั้น' })
   }
   next()
+}
+
+/**
+ * Re-load role from DB so demoted admins lose access immediately (not after JWT TTL).
+ * @param {() => Promise<import('mongodb').Db>} getDb
+ * @param {(db: import('mongodb').Db, id: string) => Promise<object|null>} findUserById
+ */
+export function requireFreshAdmin(getDb, findUserById) {
+  return async function requireFreshAdminMiddleware(req, res, next) {
+    try {
+      if (!req.user?.id) {
+        return res.status(401).json({ error: 'Unauthorized' })
+      }
+      const database = await getDb()
+      const user = await findUserById(database, req.user.id)
+      if (!user || user.role !== 'admin') {
+        return res.status(403).json({ error: 'ต้องเป็นแอดมินเท่านั้น' })
+      }
+      req.user.role = 'admin'
+      req.user.username = user.username || req.user.username
+      next()
+    } catch (err) {
+      console.error('requireFreshAdmin', err)
+      res.status(500).json({ error: 'Authorization failed' })
+    }
+  }
 }

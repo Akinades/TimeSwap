@@ -28,6 +28,15 @@ export function clearAuthToken() {
   setAuthToken('')
 }
 
+export class ApiError extends Error {
+  constructor(message, status, data = null) {
+    super(message)
+    this.name = 'ApiError'
+    this.status = status
+    this.data = data
+  }
+}
+
 async function request(path, options = {}) {
   const headers = {
     'Content-Type': 'application/json',
@@ -54,11 +63,15 @@ async function request(path, options = {}) {
   if (res.status === 401) {
     clearAuthToken()
     onUnauthorized?.()
-    throw new Error(data?.error || 'Unauthorized')
+    throw new ApiError(data?.error || 'Unauthorized', 401, data)
   }
 
   if (!res.ok) {
-    throw new Error(data?.error || `Request failed (${res.status})`)
+    throw new ApiError(
+      data?.error || `Request failed (${res.status})`,
+      res.status,
+      data,
+    )
   }
 
   return data
@@ -114,6 +127,7 @@ export function saveWorkspace(workspace) {
     body: JSON.stringify({
       companies: workspace.companies ?? [],
       activeCompanyId: workspace.activeCompanyId ?? null,
+      expectedUpdatedAt: workspace.expectedUpdatedAt ?? null,
     }),
   })
 }
