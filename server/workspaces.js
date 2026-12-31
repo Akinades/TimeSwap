@@ -69,10 +69,8 @@ export async function saveWorkspaceForUser(
   const existing = await db.collection('workspaces').findOne({ _id: id })
   const currentUpdatedAt = existing?.updatedAt ?? null
 
+  // A client without a version has not loaded the stored data, so it must not replace it
   if (
-    existing &&
-    expectedUpdatedAt !== undefined &&
-    expectedUpdatedAt !== null &&
     currentUpdatedAt &&
     String(expectedUpdatedAt) !== String(currentUpdatedAt)
   ) {

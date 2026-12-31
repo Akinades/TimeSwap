@@ -90,6 +90,7 @@ export function AppProvider({ children }) {
   const [activeCompanyId, setActiveCompanyId] = useState(null)
   const [ready, setReady] = useState(false)
   const [loadError, setLoadError] = useState(null)
+  const [loadFailed, setLoadFailed] = useState(false)
   const [saving, setSaving] = useState(false)
   const [uploadFeedback, setUploadFeedback] = useState(null)
   const [importing, setImporting] = useState(false)
@@ -138,6 +139,7 @@ export function AppProvider({ children }) {
         setCompanies([])
         setActiveCompanyId(null)
         setLoadError(err.message || 'โหลดข้อมูลไม่สำเร็จ')
+        setLoadFailed(true)
       } finally {
         if (!cancelled) setReady(true)
       }
@@ -157,8 +159,12 @@ export function AppProvider({ children }) {
     }
 
     clearTimeout(saveTimer.current)
-    saveTimer.current = setTimeout(async () => {
-      if (savingLock.current) return
+    const save = async () => {
+      // An earlier save is still running: try again later so this change is not lost
+      if (savingLock.current) {
+        saveTimer.current = setTimeout(save, 400)
+        return
+      }
       savingLock.current = true
       setSaving(true)
       try {
@@ -194,7 +200,8 @@ export function AppProvider({ children }) {
         savingLock.current = false
         setSaving(false)
       }
-    }, 400)
+    }
+    saveTimer.current = setTimeout(save, 400)
 
     return () => clearTimeout(saveTimer.current)
   }, [companies, activeCompanyId, ready])
@@ -483,9 +490,12 @@ export function AppProvider({ children }) {
         (r) => !monthSet.has(String(r.date).slice(0, 7)),
       )
       const remainingIds = new Set(nextRecords.map((r) => r.employeeId))
-      const nextEmployees = company.employees.filter((e) =>
-        remainingIds.has(e.id),
+      // Keep employees who had no records at all (e.g. newly added)
+      const hadRecordIds = new Set(company.records.map((r) => r.employeeId))
+      const nextEmployees = company.employees.filter(
+        (e) => remainingIds.has(e.id) || !hadRecordIds.has(e.id),
       )
+      const keptIds = new Set(nextEmployees.map((e) => e.id))
       const nextSwaps = (company.swapHistory || []).filter((s) => {
         const fromM = String(s.fromDate || '').slice(0, 7)
         const toM = String(s.toDate || '').slice(0, 7)
@@ -493,7 +503,7 @@ export function AppProvider({ children }) {
       })
       const nextNotes = {}
       Object.entries(company.summaryNotes || {}).forEach(([empId, byMonth]) => {
-        if (!remainingIds.has(empId)) return
+        if (!keptIds.has(empId)) return
         const kept = {}
         Object.entries(byMonth || {}).forEach(([ym, note]) => {
           if (!monthSet.has(ym)) kept[ym] = note
@@ -540,9 +550,22 @@ export function AppProvider({ children }) {
     return [...set].sort().reverse()
   }, [records])
 
-  function applyPersonSwap(records, employeeId, workDate, holidayDate) {
+  function applyPersonSwap(records, employeeId, workDate, holidayDate, cfg) {
     const next = [...records]
     const nextId = () => Math.max(0, ...next.map((r) => r.id), 0) + 1
+
+    // The two dates may be entered in either order: the one that is
+    // currently a holiday is the one that becomes a work day.
+    const isHoliday = (date) =>
+      next.some(
+        (r) =>
+          r.employeeId === employeeId &&
+          r.date === date &&
+          r.status === 'Holiday',
+      )
+    if (isHoliday(workDate) && !isHoliday(holidayDate)) {
+      ;[workDate, holidayDate] = [holidayDate, workDate]
+    }
 
     const workIdx = next.findIndex(
       (r) => r.employeeId === employeeId && r.date === workDate,
@@ -586,17 +609,17 @@ export function AppProvider({ children }) {
         scheduledIn:
           existing.scheduledIn !== 'OFF'
             ? existing.scheduledIn
-            : shiftRules.standardIn,
+            : cfg.standardIn,
         scheduledOut:
           existing.scheduledOut !== 'OFF'
             ? existing.scheduledOut
-            : shiftRules.standardOut,
+            : cfg.standardOut,
         actualIn:
-          existing.actualIn !== '—' ? existing.actualIn : shiftRules.standardIn,
+          existing.actualIn !== '—' ? existing.actualIn : cfg.standardIn,
         actualOut:
           existing.actualOut !== '—'
             ? existing.actualOut
-            : shiftRules.standardOut,
+            : cfg.standardOut,
         status: 'Holiday-Worked',
         isSwapped: true,
       }
@@ -605,10 +628,10 @@ export function AppProvider({ children }) {
         id: nextId() + 1,
         employeeId,
         date: holidayDate,
-        scheduledIn: shiftRules.standardIn,
-        scheduledOut: shiftRules.standardOut,
-        actualIn: shiftRules.standardIn,
-        actualOut: shiftRules.standardOut,
+        scheduledIn: cfg.standardIn,
+        scheduledOut: cfg.standardOut,
+        actualIn: cfg.standardIn,
+        actualOut: cfg.standardOut,
         status: 'Holiday-Worked',
         isSwapped: true,
         lateMinutes: 0,
@@ -637,9 +660,16 @@ export function AppProvider({ children }) {
 
       if (!targets.length) return company
 
+      const cfg = normalizeSettings(company.settings)
       let nextRecords = company.records
       targets.forEach((id) => {
-        nextRecords = applyPersonSwap(nextRecords, id, workDate, holidayDate)
+        nextRecords = applyPersonSwap(
+          nextRecords,
+          id,
+          workDate,
+          holidayDate,
+          cfg,
+        )
       })
 
       const swapEntry = {
@@ -942,8 +972,8 @@ export function AppProvider({ children }) {
     }
 
     const remainingIds = new Set(exportRecords.map((r) => r.employeeId))
-    const exportEmployees = (activeCompany.employees || []).filter((e) =>
-      remainingIds.has(e.id),
+    const exportEmployees = (activeCompany.employees || []).filter(
+      (e) => scope === 'all' || remainingIds.has(e.id),
     )
 
     let exportNotes = activeCompany.summaryNotes || {}
@@ -1162,6 +1192,22 @@ export function AppProvider({ children }) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-slate-50 text-slate-600">
         กำลังโหลดข้อมูลจาก MongoDB…
+      </div>
+    )
+  }
+
+  // Never show an empty workspace after a failed load: saving it would replace real data
+  if (loadFailed) {
+    return (
+      <div className="flex min-h-screen flex-col items-center justify-center gap-4 bg-slate-50 px-4 text-center text-slate-600">
+        <p>โหลดข้อมูลไม่สำเร็จ: {loadError}</p>
+        <button
+          type="button"
+          onClick={() => window.location.reload()}
+          className="rounded-lg bg-teal-600 px-4 py-2 text-sm font-medium text-white hover:bg-teal-700"
+        >
+          ลองใหม่
+        </button>
       </div>
     )
   }

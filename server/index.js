@@ -8,6 +8,7 @@ import { MongoClient } from 'mongodb'
 import {
   authMiddleware,
   publicUser,
+  requireActiveUser,
   requireFreshAdmin,
   signToken,
 } from './auth.js'
@@ -90,7 +91,8 @@ async function getDb() {
   return db
 }
 
-const adminGuard = [authMiddleware, requireFreshAdmin(getDb, findUserById)]
+const userGuard = [authMiddleware, requireActiveUser(getDb, findUserById)]
+const adminGuard = [...userGuard, requireFreshAdmin(getDb, findUserById)]
 
 function issueAuthResponse(user) {
   const pub = publicUser(user)
@@ -134,7 +136,7 @@ app.post('/api/auth/login', loginRateLimit, async (req, res) => {
   }
 })
 
-app.get('/api/auth/me', authMiddleware, async (req, res) => {
+app.get('/api/auth/me', ...userGuard, async (req, res) => {
   try {
     const database = await getDb()
     const user = await findUserById(database, req.user.id)
@@ -210,7 +212,7 @@ app.delete('/api/admin/users/:id', ...adminGuard, async (req, res) => {
   }
 })
 
-app.get('/api/workspace', authMiddleware, async (req, res) => {
+app.get('/api/workspace', ...userGuard, async (req, res) => {
   try {
     if (!req.user?.id) {
       return res.status(401).json({ error: 'Unauthorized' })
@@ -223,7 +225,7 @@ app.get('/api/workspace', authMiddleware, async (req, res) => {
   }
 })
 
-app.put('/api/workspace', authMiddleware, async (req, res) => {
+app.put('/api/workspace', ...userGuard, async (req, res) => {
   try {
     if (!req.user?.id) {
       return res.status(401).json({ error: 'Unauthorized' })

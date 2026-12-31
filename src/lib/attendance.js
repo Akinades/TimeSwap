@@ -81,8 +81,10 @@ export function detectLeaveStatus(text) {
     return 'Leave-Personal'
   }
   // Generic "ลา" / leave (not holiday-worked)
+  // Thai has no spaces between words, so only match "ลา" where a word can start;
+  // otherwise "เวลา" or "ตลาด" would count as leave.
   if (
-    /ลา/.test(raw) &&
+    /(^|[^ก-๙]|ขอ|วัน)ลา/.test(raw) &&
     !/holiday-worked|ทำงานวันหยุด|วันทำงาน/.test(s)
   ) {
     return 'Leave-Personal'

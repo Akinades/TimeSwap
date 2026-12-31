@@ -102,8 +102,32 @@ export function authMiddleware(req, res, next) {
     username: payload.sub,
     role: payload.role === 'admin' ? 'admin' : 'user',
     id: String(payload.uid),
+    issuedAt: payload.iat,
   }
   next()
+}
+
+/**
+ * Reject tokens of deleted accounts, or issued before the last password / role change.
+ * @param {() => Promise<import('mongodb').Db>} getDb
+ * @param {(db: import('mongodb').Db, id: string) => Promise<object|null>} findUserById
+ */
+export function requireActiveUser(getDb, findUserById) {
+  return async function requireActiveUserMiddleware(req, res, next) {
+    try {
+      const database = await getDb()
+      const user = await findUserById(database, req.user.id)
+      // Token time is in whole seconds, so compare in seconds
+      const changedAt = Math.floor(Date.parse(user?.updatedAt) / 1000)
+      if (!user || req.user.issuedAt < changedAt) {
+        return res.status(401).json({ error: 'Unauthorized' })
+      }
+      next()
+    } catch (err) {
+      console.error('requireActiveUser', err)
+      res.status(500).json({ error: 'Authorization failed' })
+    }
+  }
 }
 
 /** Fast JWT role check only — prefer requireFreshAdmin for mutating admin APIs. */

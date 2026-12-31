@@ -240,14 +240,12 @@ export default function Summary() {
         const leaveDays = empRecs.filter((r) =>
           String(r.status || '').startsWith('Leave-'),
         ).length
-        const swapped = empRecs.filter((r) => r.isSwapped).length
         return {
           ...emp,
           workDays,
           lateCount,
           otHours: Math.round(otHours * 100) / 100,
           leaveDays,
-          swapped,
           remark: summaryNotes?.[emp.id]?.[month] || '',
         }
       })
@@ -433,7 +431,6 @@ export default function Summary() {
       t('report.col.leave'),
       t('report.col.late'),
       t('report.col.ot'),
-      t('report.col.swapped'),
       t('report.col.remark'),
     ]
     const rows = filteredSummaryRows.map((r) => [
@@ -444,7 +441,6 @@ export default function Summary() {
       r.leaveDays,
       r.lateCount,
       r.otHours,
-      r.swapped,
       r.remark || '',
     ])
     downloadExcel(
