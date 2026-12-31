@@ -769,9 +769,6 @@ export default function Summary() {
                     {t('report.col.late')}
                   </th>
                   <th className="px-4 py-3 font-medium">{t('report.col.ot')}</th>
-                  <th className="px-4 py-3 font-medium">
-                    {t('report.col.swapped')}
-                  </th>
                   <th className="w-[180px] max-w-[180px] px-4 py-3 font-medium">
                     {t('report.col.remark')}
                   </th>
@@ -794,7 +791,6 @@ export default function Summary() {
                     <td className="px-4 py-3">{r.leaveDays}</td>
                     <td className="px-4 py-3">{r.lateCount}</td>
                     <td className="px-4 py-3">{r.otHours}</td>
-                    <td className="px-4 py-3">{r.swapped}</td>
                     <td className="w-[180px] max-w-[180px] overflow-hidden px-4 py-3 text-xs text-slate-500">
                       <SummaryRemarkCell
                         value={r.remark || ''}
